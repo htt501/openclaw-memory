@@ -1,0 +1,16 @@
+{
+  "id": "openclaw-memory",
+  "name": "Long-term Memory",
+  "version": "1.0.0",
+  "description": "Long-term memory system with FTS5 search, auto memory, and time-decay ranking",
+  "entry": "index.js",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "maxMemoryMdLines": { "type": "number", "default": 200 },
+      "defaultImportance": { "type": "number", "default": 5 },
+      "decayHalfLifeDays": { "type": "number", "default": 7 },
+      "autoMemory": { "type": "boolean", "default": true }
+    }
+  }
+}
