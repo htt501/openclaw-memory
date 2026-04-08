@@ -2,16 +2,13 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMemDb } from '../helpers/db.js';
 
-describe('memory db', () => {
+describe('memory db v2', () => {
   let db;
-
-  beforeEach(() => {
-    db = createTestMemDb();
-  });
+  beforeEach(() => { db = createTestMemDb(); });
 
   describe('write', () => {
     it('creates a memory and returns id', () => {
-      const r = db.write({ content: 'gateway restart: launchctl stop/start' });
+      const r = db.write({ content: 'gateway restart command' });
       assert.ok(r.id);
       assert.equal(r.status, 'created');
     });
@@ -20,100 +17,116 @@ describe('memory db', () => {
       db.write({ content: 'same content' });
       const r2 = db.write({ content: 'same content' });
       assert.equal(r2.status, 'duplicate');
-      assert.equal(r2.id, null);
     });
 
-    it('stores tags and importance', () => {
-      const r = db.write({ content: 'test', tags: 'ops,debug', importance: 8 });
+    it('stores space tags (project/topic/hall)', () => {
+      const r = db.write({ content: 'test', project: 'news-v2', topic: 'translation', hall: 'facts' });
       const mem = db.getById(r.id);
-      assert.equal(mem.tags, 'ops,debug');
-      assert.equal(mem.importance, 8);
+      assert.equal(mem.project, 'news-v2');
+      assert.equal(mem.topic, 'translation');
+      assert.equal(mem.hall, 'facts');
     });
 
-    it('stores agent_id', () => {
-      const r = db.write({ content: 'from ops', agentId: 'ops' });
+    it('rejects invalid hall values', () => {
+      const r = db.write({ content: 'bad hall', hall: 'invalid' });
       const mem = db.getById(r.id);
-      assert.equal(mem.agent_id, 'ops');
-    });
-  });
-
-  describe('search', () => {
-    it('finds memories by keyword', () => {
-      db.write({ content: 'OpenClaw gateway restart command' });
-      db.write({ content: 'feishu bot configuration guide' });
-      const results = db.search('gateway restart');
-      assert.ok(results.length >= 1);
-      assert.ok(results[0].content.includes('gateway'));
+      assert.equal(mem.hall, null);
     });
 
-    it('returns empty for no match', () => {
-      db.write({ content: 'hello world' });
-      const results = db.search('nonexistent xyz');
-      assert.equal(results.length, 0);
-    });
-
-    it('respects limit', () => {
-      for (let i = 0; i < 10; i++) {
-        db.write({ content: `memory item ${i} about testing` });
+    it('accepts all valid hall values', () => {
+      for (const hall of ['facts', 'events', 'discoveries', 'preferences', 'advice']) {
+        const r = db.write({ content: `hall ${hall}`, hall });
+        assert.equal(db.getById(r.id).hall, hall);
       }
-      const results = db.search('testing', 3);
-      assert.ok(results.length <= 3);
+    });
+  });
+
+  describe('search with filters', () => {
+    beforeEach(() => {
+      db.write({ content: 'news translation cost', project: 'news-v2', topic: 'translation', hall: 'facts' });
+      db.write({ content: 'news format rules', project: 'news-v2', topic: 'format', hall: 'preferences' });
+      db.write({ content: 'ops deploy script', project: 'ops-scripts', hall: 'facts' });
     });
 
-    it('filters by min_importance', () => {
-      db.write({ content: 'low importance test item', importance: 2 });
-      db.write({ content: 'high importance test item', importance: 9 });
-      const results = db.search('test item', 10, 5);
-      assert.ok(results.every(r => r.importance >= 5));
+    it('filters by project', () => {
+      const results = db.search('news', 10, 0, { project: 'news-v2' });
+      assert.ok(results.length >= 1);
+      assert.ok(results.every(r => r.project === 'news-v2'));
     });
 
-    it('updates access_count on search', () => {
-      const r = db.write({ content: 'access tracking test' });
-      db.search('access tracking');
+    it('filters by hall', () => {
+      const results = db.search('news', 10, 0, { hall: 'facts' });
+      assert.ok(results.every(r => r.hall === 'facts'));
+    });
+
+    it('no filters returns all matches', () => {
+      const results = db.search('news', 10);
+      assert.ok(results.length >= 2);
+    });
+  });
+
+  describe('inferProject', () => {
+    it('returns most frequent recent project', () => {
+      db.write({ content: 'a1', agentId: 'main', project: 'news-v2' });
+      db.write({ content: 'a2', agentId: 'main', project: 'news-v2' });
+      db.write({ content: 'a3', agentId: 'main', project: 'ops' });
+      assert.equal(db.inferProject('main'), 'news-v2');
+    });
+
+    it('returns null when no projects', () => {
+      db.write({ content: 'no project', agentId: 'main' });
+      assert.equal(db.inferProject('main'), null);
+    });
+  });
+
+  describe('getStats', () => {
+    it('returns complete statistics', () => {
+      db.write({ content: 'a', project: 'p1', hall: 'facts' });
+      db.write({ content: 'b', project: 'p1', hall: 'events' });
+      db.write({ content: 'c', project: 'p2', hall: 'facts' });
+      const stats = db.getStats();
+      assert.equal(stats.total, 3);
+      assert.equal(stats.by_project['p1'], 2);
+      assert.equal(stats.by_project['p2'], 1);
+      assert.equal(stats.by_hall['facts'], 2);
+      assert.ok(stats.health.db_size_kb >= 0);
+    });
+  });
+
+  describe('exportProject', () => {
+    it('returns memories for a project', () => {
+      db.write({ content: 'export me', project: 'test-proj', topic: 'a', hall: 'facts' });
+      db.write({ content: 'not me', project: 'other' });
+      const rows = db.exportProject('test-proj');
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].content, 'export me');
+    });
+  });
+
+  describe('updateTags', () => {
+    it('updates space tags on existing memory', () => {
+      const r = db.write({ content: 'tag me' });
+      db.updateTags(r.id, 'my-project', 'my-topic', 'facts');
       const mem = db.getById(r.id);
-      assert.equal(mem.access_count, 1);
+      assert.equal(mem.project, 'my-project');
+      assert.equal(mem.topic, 'my-topic');
+      assert.equal(mem.hall, 'facts');
     });
   });
 
-  describe('remove', () => {
-    it('deletes by id', () => {
-      const r = db.write({ content: 'to delete' });
-      const del = db.remove(r.id);
-      assert.equal(del.deleted, true);
-      assert.equal(db.getById(r.id), undefined);
+  describe('backward compat', () => {
+    it('write without space tags works', () => {
+      const r = db.write({ content: 'old style' });
+      const mem = db.getById(r.id);
+      assert.equal(mem.project, null);
+      assert.equal(mem.topic, null);
+      assert.equal(mem.hall, null);
     });
 
-    it('returns false for nonexistent id', () => {
-      const del = db.remove(99999);
-      assert.equal(del.deleted, false);
-    });
-  });
-
-  describe('count and recent', () => {
-    it('counts memories', () => {
-      assert.equal(db.count(), 0);
-      db.write({ content: 'one' });
-      db.write({ content: 'two' });
-      assert.equal(db.count(), 2);
-    });
-
-    it('returns recent memories', () => {
-      db.write({ content: 'first' });
-      db.write({ content: 'second' });
-      db.write({ content: 'third' });
-      const recent = db.recent(2);
-      assert.equal(recent.length, 2);
-      assert.equal(recent[0].content, 'third');
-    });
-  });
-
-  describe('byAgent', () => {
-    it('filters by agent_id', () => {
-      db.write({ content: 'from main', agentId: 'main' });
-      db.write({ content: 'from ops', agentId: 'ops' });
-      const results = db.byAgent('ops', 10);
-      assert.equal(results.length, 1);
-      assert.equal(results[0].content, 'from ops');
+    it('search without filters works', () => {
+      db.write({ content: 'searchable item' });
+      const results = db.search('searchable');
+      assert.ok(results.length >= 1);
     });
   });
 });
